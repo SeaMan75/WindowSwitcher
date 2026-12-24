@@ -143,6 +143,64 @@ public class ConfigManager
             """;
         File.WriteAllText(filePath, defaultLua);
     }
+
+    public void Save(string filePath)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"autostart = {(AutoStart ? "true" : "false")}");
+        sb.AppendLine($"chord_timeout_ms = {TimeoutMs}");
+        sb.AppendLine();
+        sb.AppendLine("bindings = {");
+
+        foreach (var (firstStep, secondMap) in Chords)
+        {
+            string prefixStr = FormatStep(firstStep);
+            foreach (var (secondKey, target) in secondMap)
+            {
+                string keyStr = FormatKey(secondKey);
+                string chordName = $"{prefixStr}, {keyStr}";
+                string adminStr = target.RunAsAdmin ? "true" : "false";
+
+                sb.AppendLine($"    [\"{EscapeLua(chordName)}\"] = {{");
+                sb.AppendLine($"        process = \"{EscapeLua(target.ProcessName)}\",");
+                sb.AppendLine($"        title = \"{EscapeLua(target.TitlePart)}\",");
+                sb.AppendLine($"        path = \"{EscapeLua(target.ExecutablePath)}\",");
+                sb.AppendLine($"        admin = {adminStr}");
+                sb.AppendLine("    },");
+            }
+        }
+
+        sb.AppendLine("}");
+        File.WriteAllText(filePath, sb.ToString());
+    }
+
+    public void UpdateSettings(bool autoStart, int timeoutMs)
+    {
+        AutoStart = autoStart;
+        TimeoutMs = timeoutMs;
+    }
+
+    public static string FormatStep(ChordStep step)
+    {
+        var parts = new List<string>();
+        if (step.Modifiers.HasFlag(KeyModifiers.Ctrl)) parts.Add("Ctrl");
+        if (step.Modifiers.HasFlag(KeyModifiers.Alt)) parts.Add("Alt");
+        if (step.Modifiers.HasFlag(KeyModifiers.Shift)) parts.Add("Shift");
+        parts.Add(FormatKey(step.Key));
+        return string.Join("+", parts);
+    }
+
+    public static string FormatKey(Keys key)
+    {
+        if (key >= Keys.D0 && key <= Keys.D9)
+            return ((int)(key - Keys.D0)).ToString();
+        return key.ToString();
+    }
+
+    private static string EscapeLua(string value) =>
+        value.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+
 }
 
 public class TrayApplicationContext : ApplicationContext
@@ -156,6 +214,7 @@ public class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _autoStartItem;
 
     private ChordStep? _activeFirstStep;
+    private Keys _swallowedSecondKey = Keys.None;
     private bool _isSynthesizing;
 
     public TrayApplicationContext()
@@ -163,6 +222,7 @@ public class TrayApplicationContext : ApplicationContext
         _configPath = Path.Combine(AppContext.BaseDirectory, "config.lua");
 
         var menu = new ContextMenuStrip();
+        menu.Items.Add("Настроить горячие клавиши...", null, (_, _) => OpenGuiEditor());
         menu.Items.Add("Открыть config.lua", null, (_, _) => OpenConfigFile());
         menu.Items.Add("Перезагрузить конфиг", null, (_, _) => ReloadConfig(true));
         menu.Items.Add(new ToolStripSeparator());
@@ -185,7 +245,9 @@ public class TrayApplicationContext : ApplicationContext
             ContextMenuStrip = menu,
             Visible = true
         };
-        _trayIcon.DoubleClick += (_, _) => OpenConfigFile();
+        // _trayIcon.DoubleClick += (_, _) => OpenConfigFile();
+
+        _trayIcon.DoubleClick += (_, _) => OpenGuiEditor();
 
         ReloadConfig(showBalloon: false);
 
@@ -229,16 +291,21 @@ public class TrayApplicationContext : ApplicationContext
         if (_isSynthesizing || IsModifierKey(key))
             return false;
 
+        // Если клавиша уже зажата и идёт автоповтор после срабатывания аккорда — продолжаем глушить
+        if (_swallowedSecondKey == key)
+            return true;
+
         // Шаг 2: ждём вторую клавишу аккорда
         if (_activeFirstStep.HasValue)
         {
             var currentPrefix = _activeFirstStep.Value;
 
-            // 1. Нажата вторая клавиша из config.lua -> переключаем/запускаем окно
+            // 1. Нажата вторая клавиша из config.lua (например, V при удержанном Ctrl) -> переключаем окно и глушим V
             if (_config.Chords.TryGetValue(currentPrefix, out var secondMap) &&
                 secondMap.TryGetValue(key, out var target))
             {
                 ResetChordState();
+                _swallowedSecondKey = key; // Запоминаем, чтобы съесть её WM_KEYUP и автоповторы
                 WindowActivator.Activate(target);
                 return true;
             }
@@ -246,11 +313,12 @@ public class TrayApplicationContext : ApplicationContext
             // 2. Повтор префикса (Ctrl+A -> A или Ctrl+A -> Ctrl+A) -> сразу отдаём штатный Ctrl+A
             if (key == currentPrefix.Key)
             {
+                _swallowedSecondKey = key;
                 FlushPendingPrefix();
                 return true;
             }
 
-            // 3. Другая клавиша -> отдаём отложенный префикс и пропускаем текущую клавишу
+            // 3. Другая непривязанная клавиша -> отдаём отложенный префикс и пропускаем текущую клавишу
             FlushPendingPrefix();
             return false;
         }
@@ -270,7 +338,18 @@ public class TrayApplicationContext : ApplicationContext
 
     private void OnGlobalKeyUp(Keys key)
     {
-        if (_isSynthesizing || !_activeFirstStep.HasValue)
+        if (_isSynthesizing)
+            return;
+
+        // Если отпустили вторую клавишу аккорда (например, V) — снимаем блокировку,
+        // но само событие отпускания в активное окно не пускаем (возврат true в хуке не нужен, V уже не нажата)
+        if (_swallowedSecondKey == key)
+        {
+            _swallowedSecondKey = Keys.None;
+            return;
+        }
+
+        if (!_activeFirstStep.HasValue)
             return;
 
         // Если отпустили модификатор, не нажав вторую клавишу -> сразу выполняем одиночный хоткей
@@ -279,6 +358,7 @@ public class TrayApplicationContext : ApplicationContext
             FlushPendingPrefix();
         }
     }
+
 
     private static bool IsModifierKey(Keys key) => key is
         Keys.LControlKey or Keys.RControlKey or Keys.ControlKey or
@@ -333,6 +413,21 @@ public class TrayApplicationContext : ApplicationContext
         _trayIcon.Dispose();
         Application.Exit();
     }
+
+    private SettingsForm? _settingsForm;
+    private void OpenGuiEditor()
+    {
+        if (_settingsForm != null && !_settingsForm.IsDisposed)
+        {
+            _settingsForm.Activate();
+            return;
+        }
+
+        _settingsForm = new SettingsForm(_config, _configPath);
+        _settingsForm.Show();
+    }
+
+
 }
 public static class AutoStartManager
 {
