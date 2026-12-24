@@ -632,8 +632,6 @@ public sealed class SettingsForm : Form
                 return;
             }
         }
-
         base.OnFormClosing(e);
     }
-
 }
