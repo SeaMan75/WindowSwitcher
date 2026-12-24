@@ -215,11 +215,16 @@ public class TrayApplicationContext : ApplicationContext
 
     private ChordStep? _activeFirstStep;
     private Keys _swallowedSecondKey = Keys.None;
+    private bool _prefixTimedOut;
     private bool _isSynthesizing;
 
+    private SettingsForm? _settingsForm;
     public TrayApplicationContext()
     {
-        _configPath = Path.Combine(AppContext.BaseDirectory, "config.lua");
+        string baseDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        _configPath = Path.Combine(baseDir, "config.lua");
+
+        var uiContext = SynchronizationContext.Current;
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Настроить горячие клавиши...", null, (_, _) => OpenGuiEditor());
@@ -237,7 +242,8 @@ public class TrayApplicationContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Выход", null, (_, _) => ExitApplication());
 
-        string iconPath = Path.Combine(AppContext.BaseDirectory, "app.ico");
+        baseDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        string iconPath = Path.Combine(baseDir, "app.ico");
         _trayIcon = new NotifyIcon
         {
             Icon = File.Exists(iconPath) ? new Icon(iconPath) : SystemIcons.Shield,
@@ -251,7 +257,7 @@ public class TrayApplicationContext : ApplicationContext
 
         ReloadConfig(showBalloon: false);
 
-        _chordTimer.Tick += (_, _) => FlushPendingPrefix();
+        _chordTimer.Tick += (_, _) => FlushPendingPrefix(fromTimer: true);
 
         _watcher = new FileSystemWatcher(AppContext.BaseDirectory, "config.lua")
         {
@@ -259,8 +265,15 @@ public class TrayApplicationContext : ApplicationContext
         };
         _watcher.Changed += (_, _) =>
         {
-            Task.Delay(150).ContinueWith(_ => _trayIcon?.ContextMenuStrip?.Invoke(() => ReloadConfig(true)));
+            Task.Delay(150).ContinueWith(_ =>
+            {
+                if (uiContext != null)
+                    uiContext.Post(_ => ReloadConfig(true), null);
+                else
+                    ReloadConfig(true);
+            });
         };
+
         _watcher.EnableRaisingEvents = true;
 
         _hook.KeyDown += OnGlobalKeyDown;
@@ -268,12 +281,15 @@ public class TrayApplicationContext : ApplicationContext
         _hook.Install();
     }
 
-    private void FlushPendingPrefix()
+    private void FlushPendingPrefix(bool fromTimer = false)
     {
         if (!_activeFirstStep.HasValue) return;
 
         var prefix = _activeFirstStep.Value;
         ResetChordState();
+
+        if (fromTimer)
+            _prefixTimedOut = true;
 
         _isSynthesizing = true;
         try
@@ -286,10 +302,18 @@ public class TrayApplicationContext : ApplicationContext
         }
     }
 
+
     private bool OnGlobalKeyDown(Keys key, KeyModifiers modifiers)
     {
         if (_isSynthesizing || IsModifierKey(key))
             return false;
+
+        if (_prefixTimedOut)
+        {
+            _prefixTimedOut = false;
+            if (modifiers != KeyModifiers.None)
+                return true; // Глушим случайную вторую клавишу (например, C после проброшенного Ctrl+A)
+        }
 
         // Если клавиша уже зажата и идёт автоповтор после срабатывания аккорда — продолжаем глушить
         if (_swallowedSecondKey == key)
@@ -338,6 +362,9 @@ public class TrayApplicationContext : ApplicationContext
 
     private void OnGlobalKeyUp(Keys key)
     {
+        if (IsModifierKey(key))
+            _prefixTimedOut = false;
+
         if (_isSynthesizing)
             return;
 
@@ -414,7 +441,6 @@ public class TrayApplicationContext : ApplicationContext
         Application.Exit();
     }
 
-    private SettingsForm? _settingsForm;
     private void OpenGuiEditor()
     {
         if (_settingsForm != null && !_settingsForm.IsDisposed)
@@ -423,9 +449,15 @@ public class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        _settingsForm = new SettingsForm(_config, _configPath);
+        _settingsForm = new SettingsForm(_config, _configPath, () =>
+        {
+            ResetChordState();
+            _swallowedSecondKey = Keys.None;
+            ReloadConfig(true);
+        });
         _settingsForm.Show();
     }
+
 
 
 }
