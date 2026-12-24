@@ -1,4 +1,4 @@
-﻿name: Build and Release
+name: Build and Release
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '11.0.x' # Замени на '9.0.x' или '10.0.x', если проект на них
+          dotnet-version: '11.0.x'
 
       - name: Publish single-file EXE
         run: dotnet publish WindowSwitcher/WindowSwitcher.csproj -c Release -r win-x64 --no-self-contained -p:PublishSingleFile=true -p:DebugType=none -o ./publish
