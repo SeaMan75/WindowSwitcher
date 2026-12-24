@@ -7,7 +7,6 @@ public sealed class SettingsForm : Form
     private readonly ConfigManager _config;
     private readonly string _configPath;
     private readonly Action? _onSaved;
-
     private readonly TextBox _txtSearch = new();
     private readonly DataGridView _grid = new();
     private readonly ComboBox _cmbProcesses = new();
