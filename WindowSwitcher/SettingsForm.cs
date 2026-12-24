@@ -25,9 +25,6 @@ public sealed class SettingsForm : Form
     private bool _isDirty;
     private bool _isFillingEditor;
 
-
-
-
     private record RunningAppItem(string DisplayName, string ProcessName, string Title, string ExecutablePath)
     {
         public override string ToString() => DisplayName;
