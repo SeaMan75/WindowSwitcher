@@ -389,61 +389,74 @@ public static class KeySender
 public static class WindowActivator
 {
     private const int SW_RESTORE = 9;
+    private const byte VK_MENU = 0x12;
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
     [DllImport("user32.dll")]
     private static extern bool IsIconic(IntPtr hWnd);
+
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
     [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr processId);
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll")]
-    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
     public static void Activate(WindowTarget target)
     {
         var matches = Process.GetProcesses()
-        .Where(p => p.MainWindowHandle != IntPtr.Zero)
-        .Where(p =>
-        (string.IsNullOrEmpty(target.ProcessName) ||
-        p.ProcessName.Equals(target.ProcessName, StringComparison.OrdinalIgnoreCase)) &&
-        (string.IsNullOrEmpty(target.TitlePart) ||
-        p.MainWindowTitle.Contains(target.TitlePart, StringComparison.OrdinalIgnoreCase)))
-        .OrderBy(p => p.Id)
-        .ToList();
+            .Where(p => p.MainWindowHandle != IntPtr.Zero)
+            .Where(p =>
+                (string.IsNullOrEmpty(target.ProcessName) ||
+                 p.ProcessName.Equals(target.ProcessName, StringComparison.OrdinalIgnoreCase)) &&
+                (string.IsNullOrEmpty(target.TitlePart) ||
+                 p.MainWindowTitle.Contains(target.TitlePart, StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(p => p.Id)
+            .ToList();
+
         if (matches.Count == 0)
         {
             LaunchApplication(target);
             return;
         }
+
         IntPtr foregroundHwnd = GetForegroundWindow();
         int currentIndex = matches.FindIndex(p => p.MainWindowHandle == foregroundHwnd);
+
         var nextMatch = currentIndex >= 0
-        ? matches[(currentIndex + 1) % matches.Count]
-        : matches[0];
+            ? matches[(currentIndex + 1) % matches.Count]
+            : matches[0];
+
         IntPtr targetHwnd = nextMatch.MainWindowHandle;
+
         if (IsIconic(targetHwnd))
+        {
             ShowWindow(targetHwnd, SW_RESTORE);
-        uint currentThread = GetCurrentThreadId();
-        uint foregroundThread = GetWindowThreadProcessId(foregroundHwnd, IntPtr.Zero);
-        if (foregroundThread != currentThread)
-        {
-            AttachThreadInput(currentThread, foregroundThread, true);
-            SetForegroundWindow(targetHwnd);
-            AttachThreadInput(currentThread, foregroundThread, false);
         }
-        else
-        {
-            SetForegroundWindow(targetHwnd);
-        }
+
+        // Трюк с Alt снимает запрет Windows на смену Z-order из фонового потока
+        keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+        keybd_event(VK_MENU, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
+
+        // Эмулируем системное переключение как при Alt+Tab
+        SwitchToThisWindow(targetHwnd, true);
+        SetForegroundWindow(targetHwnd);
     }
+
     private static void LaunchApplication(WindowTarget target)
     {
         if (string.IsNullOrEmpty(target.ExecutablePath))
             return;
+
         try
         {
             var psi = new ProcessStartInfo
@@ -452,8 +465,10 @@ public static class WindowActivator
                 UseShellExecute = true,
                 WorkingDirectory = Path.GetDirectoryName(target.ExecutablePath) ?? string.Empty
             };
+
             if (target.RunAsAdmin)
                 psi.Verb = "runas";
+
             Process.Start(psi);
         }
         catch (System.ComponentModel.Win32Exception)
@@ -463,10 +478,12 @@ public static class WindowActivator
         catch (Exception ex)
         {
             MessageBox.Show($"Не удалось запустить {target.ExecutablePath}:\n{ex.Message}",
-            "Window Switcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                "Window Switcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 }
+
+
 public sealed class KeyboardHook : IDisposable
 {
     private const int WH_KEYBOARD_LL = 13;
